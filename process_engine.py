@@ -2831,10 +2831,420 @@ def read_disclife_silk_engineered(
 
     return out, debug
 
+
+
+
+def read_hollard_st_engineered(
+    file_path,
+    comm_month=None,
+    product_house="Hollard_ST",
+    planner_default="",
+    comm_tables_main_df=None,
+    **kwargs
+    ):
+    debug = _new_debug(
+        "read_hollard_st_engineered",
+        file_path,
+        inputs={
+            "comm_month": comm_month,
+            "product_house": product_house,
+            "planner_default": planner_default,
+        },
+    )
+
+
+    try:
+        # -------------------------------------------------------------------
+        # Step 1: Load workbook + select first sheet
+        # -------------------------------------------------------------------
+        wb = openpyxl.load_workbook(file_path, data_only=True)
+        ws = wb.worksheets[0]
+        _add_step(debug, 1, "Load workbook and select first sheet", {"sheet_name": ws.title})
+
+
+        # -------------------------------------------------------------------
+        # Step 2: Read raw range
+        #   Hollard statement has a header line like:
+        #   Client Name | Policy Number | ... | Commission (EXCL VAT) | ...
+        # -------------------------------------------------------------------
+        range_to_read = "A1:Z2000"
+        data = [[cell.value for cell in row] for row in ws[range_to_read]]
+        raw_df = pd.DataFrame(data)
+        _add_step(debug, 2, "Read raw range into DataFrame", {"range_to_read": range_to_read, "raw_shape": raw_df.shape})
+
+
+        # -------------------------------------------------------------------
+        # Step 3: Detect header row
+        # -------------------------------------------------------------------
+        header_row = _find_header_row_by_tokens(
+            raw_df,
+            required_tokens=["Client Name", "Policy Number", "Commission"],
+            max_scan=120
+        )
+        _add_step(debug, 3, "Detect header row", {"header_row": header_row})
+
+
+        # -------------------------------------------------------------------
+        # Step 4: Promote header row and clean columns
+        # -------------------------------------------------------------------
+        df = raw_df.copy()
+        df.columns = df.iloc[header_row].astype(str).str.strip()
+        df = df.iloc[header_row + 1:].reset_index(drop=True)
+        df = df.dropna(axis=1, how="all")
+        df.columns = [str(c).strip() for c in df.columns]
+        _add_step(debug, 4, "Promote header row and clean headers", {"headers": list(df.columns)})
+
+
+        # -------------------------------------------------------------------
+        # Step 5: Lookup-driven column map
+        # -------------------------------------------------------------------
+        mapping_row = _get_mapping_row_for_product_house(comm_tables_main_df, product_house)
+        if mapping_row is None:
+            debug["warnings"].append("No lookup mapping row found for product_house. Returning empty DF.")
+            _add_step(debug, 5, "Lookup mapping row not found", {"product_house": product_house})
+            return pd.DataFrame(columns=STANDARD_OUTPUT_COLUMNS), debug
+
+
+        col_map = _build_column_map_from_lookup(df, mapping_row)
+        _add_step(debug, 5, "Build column map from lookup", {"column_map": col_map})
+
+
+        contract_col = col_map.get("contract_col")
+        total_col = col_map.get("total_col")
+        client_col = col_map.get("client_col")
+        planner_col = col_map.get("planner_col")
+
+
+        if contract_col is None or total_col is None:
+            debug["warnings"].append("Critical mapped columns missing (contract/total). Returning empty DF.")
+            _add_step(debug, 6, "Return empty output (missing critical columns)", {"contract_col": contract_col, "total_col": total_col})
+            return pd.DataFrame(columns=STANDARD_OUTPUT_COLUMNS), debug
+
+
+        # -------------------------------------------------------------------
+        # Step 6: Clean + filter rows
+        # -------------------------------------------------------------------
+        df[total_col] = _to_numeric(df[total_col])
+        df = df[df[total_col].notna()].copy()
+
+
+        df[contract_col] = _clean_contract(df[contract_col])
+        df = df[df[contract_col].astype(str).str.strip().ne("")].copy()
+
+
+        if client_col is not None and client_col in df.columns:
+            df[client_col] = _clean_text(df[client_col])
+        else:
+            df["__client_fallback__"] = ""
+            debug["warnings"].append("Client mapped column missing. Using blank fallback.")
+
+
+        if planner_col is not None and planner_col in df.columns:
+            df[planner_col] = _clean_text(df[planner_col])
+
+
+        _add_step(debug, 6, "Filter valid rows", {"filtered_shape": df.shape})
+
+
+        # -------------------------------------------------------------------
+        # Step 7: Determine commission month
+        # -------------------------------------------------------------------
+        cm = _coalesce_comm_month(df, comm_month, file_path=file_path)
+        _add_step(debug, 7, "Determine commission month", {"commission_month": cm})
+
+
+        # -------------------------------------------------------------------
+        # Step 8: Build standard output
+        # -------------------------------------------------------------------
+        out = pd.DataFrame({
+            "Client Name": df[client_col] if client_col is not None else df.get("__client_fallback__", ""),
+            "Product House": product_house,
+            "Commission Month": cm,
+            "Contract Number": df[contract_col],
+            "Total Commission": df[total_col],
+            "Planner": df[planner_col] if planner_col is not None else planner_default,
+        })
+
+
+        out = _standardise_output(out).reset_index(drop=True)
+        _add_step(debug, 8, "Build engineered output", {"engineered_shape": out.shape, "engineered_head_10": out.head(10)})
+
+
+        return out, debug
+
+
+    except Exception as e:
+        debug["errors"].append(f"{type(e).__name__}: {e}")
+        _add_step(debug, 999, "Exception occurred - returning empty DF", {"exception": f"{type(e).__name__}: {e}"})
+        return pd.DataFrame(columns=STANDARD_OUTPUT_COLUMNS), debug
+
+
+
+def read_kaelo_engineered(
+    file_path,
+    comm_month=None,
+    product_house="Kaelo",
+    planner_default="",
+    comm_tables_main_df=None,
+    **kwargs
+    ):
+    debug = _new_debug(
+        "read_kaelo_engineered",
+        file_path,
+        inputs={
+            "comm_month": comm_month,
+            "product_house": product_house,
+            "planner_default": planner_default,
+        },
+    )
+
+
+    try:
+        # -------------------------------------------------------------------
+        # Step 1: Load workbook + select first sheet
+        # -------------------------------------------------------------------
+        wb = openpyxl.load_workbook(file_path, data_only=True)
+        ws = wb.worksheets[0]
+        _add_step(debug, 1, "Load workbook and select first sheet", {"sheet_name": ws.title})
+
+
+        # -------------------------------------------------------------------
+        # Step 2: Read raw range
+        # -------------------------------------------------------------------
+        range_to_read = "A1:AZ3000"
+        data = [[cell.value for cell in row] for row in ws[range_to_read]]
+        raw_df = pd.DataFrame(data)
+        _add_step(debug, 2, "Read raw range into DataFrame", {"range_to_read": range_to_read, "raw_shape": raw_df.shape})
+
+
+        # -------------------------------------------------------------------
+        # Step 3: Detect header row
+        #   Look for the Kaelo table header row which includes "Policy Number"
+        #   and "Premium Commission"
+        # -------------------------------------------------------------------
+        header_row = _find_header_row_by_tokens(
+            raw_df,
+            required_tokens=["Policy Number", "Premium Commission"],
+            max_scan=220
+        )
+        _add_step(debug, 3, "Detect header row", {"header_row": header_row})
+
+
+        # -------------------------------------------------------------------
+        # Step 4: Promote header row and clean columns
+        # -------------------------------------------------------------------
+        df = raw_df.copy()
+        df.columns = df.iloc[header_row].astype(str).str.strip()
+        df = df.iloc[header_row + 1:].reset_index(drop=True)
+        df = df.dropna(axis=1, how="all")
+        df.columns = [str(c).strip() for c in df.columns]
+        _add_step(debug, 4, "Promote header row and clean headers", {"headers": list(df.columns)})
+
+
+        # -------------------------------------------------------------------
+        # Step 5: Lookup-driven column map
+        # -------------------------------------------------------------------
+        mapping_row = _get_mapping_row_for_product_house(comm_tables_main_df, product_house)
+        if mapping_row is None:
+            debug["warnings"].append("No lookup mapping row found for product_house. Returning empty DF.")
+            _add_step(debug, 5, "Lookup mapping row not found", {"product_house": product_house})
+            return pd.DataFrame(columns=STANDARD_OUTPUT_COLUMNS), debug
+
+
+        col_map = _build_column_map_from_lookup(df, mapping_row)
+        _add_step(debug, 5, "Build column map from lookup", {"column_map": col_map})
+
+
+        contract_col = col_map.get("contract_col")
+        total_col = col_map.get("total_col")
+        client_col = col_map.get("client_col")
+        planner_col = col_map.get("planner_col")
+
+
+        if contract_col is None or total_col is None:
+            debug["warnings"].append("Critical mapped columns missing (contract/total). Returning empty DF.")
+            _add_step(debug, 6, "Return empty output (missing critical columns)", {"contract_col": contract_col, "total_col": total_col})
+            return pd.DataFrame(columns=STANDARD_OUTPUT_COLUMNS), debug
+
+
+        # -------------------------------------------------------------------
+        # Step 6: Clean + filter rows
+        # -------------------------------------------------------------------
+        df[total_col] = _to_numeric(df[total_col])
+        df = df[df[total_col].notna()].copy()
+
+
+        df[contract_col] = _clean_contract(df[contract_col])
+        df = df[df[contract_col].astype(str).str.strip().ne("")].copy()
+
+
+        if client_col is not None and client_col in df.columns:
+            df[client_col] = _clean_text(df[client_col])
+        else:
+            df["__client_fallback__"] = ""
+            debug["warnings"].append("Client mapped column missing. Using blank fallback.")
+
+
+        if planner_col is not None and planner_col in df.columns:
+            df[planner_col] = _clean_text(df[planner_col])
+
+
+        _add_step(debug, 6, "Filter valid rows", {"filtered_shape": df.shape})
+
+
+        # -------------------------------------------------------------------
+        # Step 7: Determine commission month
+        # -------------------------------------------------------------------
+        cm = _coalesce_comm_month(df, comm_month, file_path=file_path)
+        _add_step(debug, 7, "Determine commission month", {"commission_month": cm})
+
+
+        # -------------------------------------------------------------------
+        # Step 8: Build standard output
+        # -------------------------------------------------------------------
+        out = pd.DataFrame({
+            "Client Name": df[client_col] if client_col is not None else df.get("__client_fallback__", ""),
+            "Product House": product_house,
+            "Commission Month": cm,
+            "Contract Number": df[contract_col],
+            "Total Commission": df[total_col],
+            "Planner": df[planner_col] if planner_col is not None else planner_default,
+        })
+
+
+        out = _standardise_output(out).reset_index(drop=True)
+        _add_step(debug, 8, "Build engineered output", {"engineered_shape": out.shape, "engineered_head_10": out.head(10)})
+
+
+        return out, debug
+
+
+    except Exception as e:
+        debug["errors"].append(f"{type(e).__name__}: {e}")
+        _add_step(debug, 999, "Exception occurred - returning empty DF", {"exception": f"{type(e).__name__}: {e}"})
+        return pd.DataFrame(columns=STANDARD_OUTPUT_COLUMNS), debug
+
+
+def read_liberty_engineered(
+    file_path,
+    comm_month=None,
+    product_house="Liberty",
+    planner_default="",
+    comm_tables_main_df=None,
+    **kwargs
+    ):
+    debug = _new_debug(
+        "read_liberty_engineered",
+        file_path,
+        inputs={
+            "comm_month": comm_month,
+            "product_house": product_house,
+            "planner_default": planner_default,
+        },
+    )
+
+
+    try:
+        # -------------------------------------------------------------------
+        # Step 1: Read first sheet as a normal table
+        # -------------------------------------------------------------------
+        df = pd.read_excel(file_path, sheet_name=0)
+        _add_step(debug, 1, "Read Excel sheet as table", {"shape": df.shape, "headers": list(df.columns)})
+
+
+        if df is None or df.empty:
+            debug["warnings"].append("Liberty sheet read returned empty DF.")
+            _add_step(debug, 2, "Return empty output (empty df)", {})
+            return pd.DataFrame(columns=STANDARD_OUTPUT_COLUMNS), debug
+
+
+        # -------------------------------------------------------------------
+        # Step 2: Lookup-driven column map
+        # -------------------------------------------------------------------
+        mapping_row = _get_mapping_row_for_product_house(comm_tables_main_df, product_house)
+        if mapping_row is None:
+            debug["warnings"].append("No lookup mapping row found for product_house. Returning empty DF.")
+            _add_step(debug, 2, "Lookup mapping row not found", {"product_house": product_house})
+            return pd.DataFrame(columns=STANDARD_OUTPUT_COLUMNS), debug
+
+
+        col_map = _build_column_map_from_lookup(df, mapping_row)
+        _add_step(debug, 2, "Build column map from lookup", {"column_map": col_map})
+
+
+        contract_col = col_map.get("contract_col")
+        total_col = col_map.get("total_col")
+        client_col = col_map.get("client_col")
+        planner_col = col_map.get("planner_col")
+
+
+        if contract_col is None or total_col is None:
+            debug["warnings"].append("Critical mapped columns missing (contract/total). Returning empty DF.")
+            _add_step(debug, 3, "Return empty output (missing critical columns)", {"contract_col": contract_col, "total_col": total_col})
+            return pd.DataFrame(columns=STANDARD_OUTPUT_COLUMNS), debug
+
+
+        # -------------------------------------------------------------------
+        # Step 3: Clean + filter rows
+        # -------------------------------------------------------------------
+        df[total_col] = _to_numeric(df[total_col])
+        df = df[df[total_col].notna()].copy()
+
+
+        df[contract_col] = _clean_contract(df[contract_col])
+        df = df[df[contract_col].astype(str).str.strip().ne("")].copy()
+
+
+        if client_col is not None and client_col in df.columns:
+            df[client_col] = _clean_text(df[client_col])
+        else:
+            df["__client_fallback__"] = ""
+            debug["warnings"].append("Client mapped column missing. Using blank fallback.")
+
+
+        if planner_col is not None and planner_col in df.columns:
+            df[planner_col] = _clean_text(df[planner_col])
+
+
+        _add_step(debug, 3, "Filter valid rows", {"filtered_shape": df.shape})
+
+
+        # -------------------------------------------------------------------
+        # Step 4: Determine commission month
+        # -------------------------------------------------------------------
+        cm = _coalesce_comm_month(df, comm_month, file_path=file_path)
+        _add_step(debug, 4, "Determine commission month", {"commission_month": cm})
+
+
+        # -------------------------------------------------------------------
+        # Step 5: Build standard output
+        # -------------------------------------------------------------------
+        out = pd.DataFrame({
+            "Client Name": df[client_col] if client_col is not None else df.get("__client_fallback__", ""),
+            "Product House": product_house,
+            "Commission Month": cm,
+            "Contract Number": df[contract_col],
+            "Total Commission": df[total_col],
+            "Planner": df[planner_col] if planner_col is not None else planner_default,
+        })
+
+
+        out = _standardise_output(out).reset_index(drop=True)
+        _add_step(debug, 5, "Build engineered output", {"engineered_shape": out.shape, "engineered_head_10": out.head(10)})
+
+
+        return out, debug
+
+
+    except Exception as e:
+        debug["errors"].append(f"{type(e).__name__}: {e}")
+        _add_step(debug, 999, "Exception occurred - returning empty DF", {"exception": f"{type(e).__name__}: {e}"})
+        return pd.DataFrame(columns=STANDARD_OUTPUT_COLUMNS), debug
+
+
 # ---------------------------------------------------------------------------
 # Dispatcher (ENGINEERED ONLY)  ✅ SAFE WHEN READERS NOT YET DEFINED
 # ---------------------------------------------------------------------------
-
 
 def get_reader_for_comm_type(comm_type_label: str):
     """
