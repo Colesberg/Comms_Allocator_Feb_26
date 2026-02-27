@@ -2387,69 +2387,574 @@ def read_brolink_engineered(
 # Dispatcher (ENGINEERED)
 # ---------------------------------------------------------------------------
 
-def get_reader_for_comm_type(comm_type_label: str):
-    """
-    Returns ONLY engineered readers from THIS module.
-    Prevents accidental calls to legacy readers.
-    """
-    key = (comm_type_label or "").strip().lower()
+
+# ---------------------------------------------------------------------------
+# Cura
+# ---------------------------------------------------------------------------
+def read_cura_engineered(file_path, comm_month=None, product_house="Cura", planner_default="", comm_tables_main_df=None, **kwargs):
+    debug = _new_debug(
+        "read_cura_engineered",
+        file_path,
+        inputs={
+            "comm_month": comm_month,
+            "product_house": product_house,
+            "planner_default": planner_default
+        }
+    )
+
+
+    try:
+        # -------------------------------------------------------------------
+        # Step 1: Load raw sheet via pandas
+        # -------------------------------------------------------------------
+        raw_df = pd.read_excel(file_path, sheet_name=0, header=None)
+        _add_step(debug, 1, "Load raw sheet via pandas", {"raw_shape": raw_df.shape})
+
+
+        # -------------------------------------------------------------------
+        # Step 2: Detect header row via tokens
+        # -------------------------------------------------------------------
+        header_row = _find_header_row_by_tokens(
+            raw_df,
+            required_tokens=["Policy", "Commission"],
+            max_scan=80
+        )
+        _add_step(debug, 2, "Detect header row via token scan", {"header_row": header_row})
+
+
+        # -------------------------------------------------------------------
+        # Step 3: Promote header row
+        # -------------------------------------------------------------------
+        df = raw_df.copy()
+        df.columns = df.iloc[header_row].astype(str).str.strip()
+        df = df.iloc[header_row + 1:].reset_index(drop=True)
+        df = df.dropna(axis=1, how="all")
+        df.columns = [str(c).strip() for c in df.columns]
+
+
+        _add_step(debug, 3, "Promote header row and clean headers", {"headers": list(df.columns)})
+
+
+        # -------------------------------------------------------------------
+        # Step 4: Lookup-driven mapping
+        # -------------------------------------------------------------------
+        mapping_row = _get_mapping_row_for_product_house(comm_tables_main_df, product_house)
+
+
+        if mapping_row is None:
+            debug["warnings"].append("No lookup mapping row found.")
+            return pd.DataFrame(columns=STANDARD_OUTPUT_COLUMNS), debug
+
+
+        col_map = _build_column_map_from_lookup(df, mapping_row)
+        _add_step(debug, 4, "Build column map from lookup", {"column_map": col_map})
+
+
+        contract_col = col_map.get("contract_col")
+        total_col = col_map.get("total_col")
+        client_col = col_map.get("client_col")
+        planner_col = col_map.get("planner_col")
+
+
+        if contract_col is None or total_col is None:
+            debug["warnings"].append("Critical columns missing (contract/total).")
+            return pd.DataFrame(columns=STANDARD_OUTPUT_COLUMNS), debug
+
+
+        # -------------------------------------------------------------------
+        # Step 5: Clean + filter
+        # -------------------------------------------------------------------
+        df[total_col] = _to_numeric(df[total_col])
+        df = df[df[total_col].notna()].copy()
+
+
+        df[contract_col] = _clean_contract(df[contract_col])
+        df = df[df[contract_col].astype(str).str.strip().ne("")].copy()
+
+
+        if client_col:
+            df[client_col] = _clean_text(df[client_col])
+
+
+        if planner_col:
+            df[planner_col] = _clean_text(df[planner_col])
+
+
+        _add_step(debug, 5, "Filter valid rows", {"filtered_shape": df.shape})
+
+
+        # -------------------------------------------------------------------
+        # Step 6: Commission month
+        # -------------------------------------------------------------------
+        cm = _coalesce_comm_month(df, comm_month, file_path)
+        _add_step(debug, 6, "Determine commission month", {"commission_month": cm})
+
+
+        # -------------------------------------------------------------------
+        # Step 7: Build output
+        # -------------------------------------------------------------------
+        out = pd.DataFrame({
+            "Client Name": df[client_col] if client_col else "",
+            "Product House": product_house,
+            "Commission Month": cm,
+            "Contract Number": df[contract_col],
+            "Total Commission": df[total_col],
+            "Planner": df[planner_col] if planner_col else planner_default,
+        })
+
+
+        out = _standardise_output(out).reset_index(drop=True)
+        _add_step(debug, 7, "Build engineered output", {"engineered_shape": out.shape})
+
+
+        return out, debug
+
+
+    except Exception as e:
+        debug["errors"].append(f"{type(e).__name__}: {e}")
+        return pd.DataFrame(columns=STANDARD_OUTPUT_COLUMNS), debug
+
+
+
+# ---------------------------------------------------------------------------
+# Dischealth (Silk)
+# ---------------------------------------------------------------------------
+def read_dischealth_engineered(file_path, comm_month=None, product_house="Dischealth", planner_default="", comm_tables_main_df=None, **kwargs):
+    debug = _new_debug(
+        "read_dischealth_engineered",
+        file_path,
+        inputs={
+            "comm_month": comm_month,
+            "product_house": product_house,
+            "planner_default": planner_default
+        }
+    )
+
+
+    try:
+        # -------------------------------------------------------------------
+        # Step 1: Load raw sheet
+        # -------------------------------------------------------------------
+        raw_df = pd.read_excel(file_path, sheet_name=0, header=None)
+        _add_step(debug, 1, "Load raw sheet via pandas", {"raw_shape": raw_df.shape})
+
+
+        # -------------------------------------------------------------------
+        # Step 2: Detect header row (col0 == 'Internal Company')
+        # -------------------------------------------------------------------
+        header_row = _find_row_idx_in_col0(raw_df, "Internal Company", max_scan=200)
+        _add_step(debug, 2, "Detect header row via col0", {"header_row": header_row})
+
+
+        if header_row is None:
+            debug["warnings"].append("Header row not found.")
+            return pd.DataFrame(columns=STANDARD_OUTPUT_COLUMNS), debug
+
+
+        # -------------------------------------------------------------------
+        # Step 3: Promote header
+        # -------------------------------------------------------------------
+        df = raw_df.copy()
+        df.columns = df.iloc[header_row].astype(str).str.strip()
+        df = df.iloc[header_row + 1:].reset_index(drop=True)
+        df = df.dropna(axis=1, how="all")
+        df.columns = [str(c).strip() for c in df.columns]
+
+
+        _add_step(debug, 3, "Promote header row", {"headers": list(df.columns)})
+
+
+        # -------------------------------------------------------------------
+        # Step 4: Lookup mapping
+        # -------------------------------------------------------------------
+        mapping_row = _get_mapping_row_for_product_house(comm_tables_main_df, product_house)
+
+
+        if mapping_row is None:
+            debug["warnings"].append("No lookup mapping row found.")
+            return pd.DataFrame(columns=STANDARD_OUTPUT_COLUMNS), debug
+
+
+        col_map = _build_column_map_from_lookup(df, mapping_row)
+        _add_step(debug, 4, "Build column map from lookup", {"column_map": col_map})
+
+
+        contract_col = col_map.get("contract_col")
+        total_col = col_map.get("total_col")
+        client_col = col_map.get("client_col")
+        planner_col = col_map.get("planner_col")
+
+
+        if contract_col is None or total_col is None:
+            debug["warnings"].append("Critical columns missing.")
+            return pd.DataFrame(columns=STANDARD_OUTPUT_COLUMNS), debug
+
+
+        # -------------------------------------------------------------------
+        # Step 5: Clean + filter
+        # -------------------------------------------------------------------
+        df[total_col] = _to_numeric(df[total_col])
+        df = df[df[total_col].notna()].copy()
+
+
+        df[contract_col] = _clean_contract(df[contract_col])
+        df = df[df[contract_col].astype(str).str.strip().ne("")].copy()
+
+
+        if client_col:
+            df[client_col] = _clean_text(df[client_col])
+
+
+        if planner_col:
+            df[planner_col] = _clean_text(df[planner_col])
+
+
+        _add_step(debug, 5, "Filter valid rows", {"filtered_shape": df.shape})
+
+
+        # -------------------------------------------------------------------
+        # Step 6: Commission month
+        # -------------------------------------------------------------------
+        cm = _coalesce_comm_month(df, comm_month, file_path)
+        _add_step(debug, 6, "Determine commission month", {"commission_month": cm})
+
+
+        # -------------------------------------------------------------------
+        # Step 7: Build output
+        # -------------------------------------------------------------------
+        out = pd.DataFrame({
+            "Client Name": df[client_col] if client_col else "",
+            "Product House": product_house,
+            "Commission Month": cm,
+            "Contract Number": df[contract_col],
+            "Total Commission": df[total_col],
+            "Planner": df[planner_col] if planner_col else planner_default,
+        })
+
+
+        out = _standardise_output(out).reset_index(drop=True)
+        _add_step(debug, 7, "Build engineered output", {"engineered_shape": out.shape})
+
+
+        return out, debug
+
+
+    except Exception as e:
+        debug["errors"].append(f"{type(e).__name__}: {e}")
+        return pd.DataFrame(columns=STANDARD_OUTPUT_COLUMNS), debug
+
+
+def read_dischealth_silk_engineered(file_path, comm_month=None, product_house="Dischealth_Silk", planner_default="", comm_tables_main_df=None, **kwargs):
+    out, debug = read_dischealth_engineered(
+        file_path=file_path,
+        comm_month=comm_month,
+        product_house=product_house,
+        planner_default=planner_default,
+        comm_tables_main_df=comm_tables_main_df,
+        **kwargs
+    )
+    debug["reader_name"] = "read_dischealth_silk_engineered"
+    debug["inputs"]["product_house"] = product_house
+    return out, debug
+
+# ---------------------------------------------------------------------------
+# Engineered Reader: Discovery Life (Unify)
+# ---------------------------------------------------------------------------
+
+
+def read_disclife_unify_engineered(
+    file_path,
+    comm_month=None,
+    product_house="Disclife",
+    planner_default="",
+    comm_tables_main_df=None,
+    **kwargs
+    ):
+    debug = _new_debug(
+        "read_disclife_unify_engineered",
+        file_path,
+        inputs={
+            "comm_month": comm_month,
+            "product_house": product_house,
+            "planner_default": planner_default
+        }
+    )
+
+
+    try:
+        # -------------------------------------------------------------------
+        # Step 1: Read raw sheet
+        # -------------------------------------------------------------------
+        raw_df = pd.read_excel(file_path, sheet_name=0, header=None)
+        _add_step(debug, 1, "Read raw sheet (no header)", {"raw_shape": raw_df.shape})
+
+
+        # -------------------------------------------------------------------
+        # Step 2: Find header row (col0 == 'Broker No')
+        # -------------------------------------------------------------------
+        header_row = _find_row_idx_in_col0(raw_df, "Broker No", max_scan=500)
+        _add_step(debug, 2, "Locate header row (col0 == 'Broker No')", {"header_row": header_row})
+
+
+        if header_row is None:
+            debug["warnings"].append("Header row not found (Broker No).")
+            return pd.DataFrame(columns=STANDARD_OUTPUT_COLUMNS), debug
+
+
+        # -------------------------------------------------------------------
+        # Step 3: Promote header row
+        # -------------------------------------------------------------------
+        df = raw_df.copy()
+        df.columns = df.iloc[header_row].astype(str).str.strip()
+        df = df.iloc[header_row + 1:].reset_index(drop=True)
+        df = df.dropna(axis=1, how="all")
+        df.columns = [str(c).strip() for c in df.columns]
+
+
+        _add_step(debug, 3, "Promote header row", {"headers": list(df.columns)})
+
+
+        # -------------------------------------------------------------------
+        # Step 4: Lookup mapping
+        # -------------------------------------------------------------------
+        mapping_row = _get_mapping_row_for_product_house(comm_tables_main_df, product_house)
+
+
+        if mapping_row is None:
+            debug["warnings"].append("No lookup mapping row found.")
+            return pd.DataFrame(columns=STANDARD_OUTPUT_COLUMNS), debug
+
+
+        col_map = _build_column_map_from_lookup(df, mapping_row)
+        _add_step(debug, 4, "Build column map from lookup", {"column_map": col_map})
+
+
+        contract_col = col_map.get("contract_col")
+        total_col = col_map.get("total_col")
+        client_col = col_map.get("client_col")
+        planner_col = col_map.get("planner_col")
+        comm_date_col = col_map.get("comm_date_col")
+
+
+        if contract_col is None or total_col is None:
+            debug["warnings"].append("Critical columns missing.")
+            return pd.DataFrame(columns=STANDARD_OUTPUT_COLUMNS), debug
+
+
+        # -------------------------------------------------------------------
+        # Step 5: Clean + filter
+        # -------------------------------------------------------------------
+        df[total_col] = _to_numeric(df[total_col])
+        df = df[df[total_col].notna()].copy()
+
+
+        df[contract_col] = _clean_contract(df[contract_col])
+        df = df[df[contract_col].astype(str).str.strip().ne("")].copy()
+
+
+        if client_col:
+            df[client_col] = _clean_text(df[client_col])
+        else:
+            df["__client_fallback__"] = ""
+
+
+        if planner_col:
+            df[planner_col] = _clean_text(df[planner_col])
+
+
+        _add_step(debug, 5, "Filter valid rows", {"filtered_shape": df.shape})
+
+
+        # -------------------------------------------------------------------
+        # Step 6: Commission month
+        # -------------------------------------------------------------------
+        if comm_date_col and comm_date_col in df.columns:
+            cm = _coalesce_comm_month(df[[comm_date_col]].copy(), comm_month, file_path=file_path)
+        else:
+            cm = _coalesce_comm_month(df, comm_month, file_path=file_path)
+
+
+        _add_step(debug, 6, "Determine commission month", {"commission_month": cm})
+
+
+        # -------------------------------------------------------------------
+        # Step 7: Standard output
+        # -------------------------------------------------------------------
+        out = pd.DataFrame({
+            "Client Name": df[client_col] if client_col else df.get("__client_fallback__", ""),
+            "Product House": product_house,
+            "Commission Month": cm,
+            "Contract Number": df[contract_col],
+            "Total Commission": df[total_col],
+            "Planner": df[planner_col] if planner_col else planner_default,
+        })
+
+
+        out = _standardise_output(out).reset_index(drop=True)
+        _add_step(debug, 7, "Build engineered output", {"engineered_shape": out.shape})
+
+
+        return out, debug
+
+
+    except Exception as e:
+        debug["errors"].append(f"{type(e).__name__}: {e}")
+        return pd.DataFrame(columns=STANDARD_OUTPUT_COLUMNS), debug
+
+
+# ---------------------------------------------------------------------------
+# Engineered Reader: Discovery Life (Silk)
+# ---------------------------------------------------------------------------
+
+
+def read_disclife_silk_engineered(
+    file_path,
+    comm_month=None,
+    product_house="Disclife_Silk",
+    planner_default="",
+    comm_tables_main_df=None,
+    **kwargs
+    ):
+    out, debug = read_disclife_unify_engineered(
+        file_path=file_path,
+        comm_month=comm_month,
+        product_house=product_house,
+        planner_default=planner_default,
+        comm_tables_main_df=comm_tables_main_df,
+        **kwargs
+    )
+
+
+    debug["reader_name"] = "read_disclife_silk_engineered"
+    debug["inputs"]["product_house"] = product_house
+
+
+    return out, debug
+
+# ---------------------------------------------------------------------------
+# Dispatcher (ENGINEERED ONLY)  ✅ SAFE WHEN READERS NOT YET DEFINED
+# ---------------------------------------------------------------------------
 
 
 def get_reader_for_comm_type(comm_type_label: str):
     """
-    Returns ONLY engineered readers from THIS module.
-    Prevents accidental calls to legacy readers.
+    Returns engineered reader function if it exists, else None.
+    This prevents NameError when dispatcher includes future readers.
     """
     key = (comm_type_label or "").strip().lower()
 
 
+    # Map comm_type -> function name (STRING), so missing readers don't crash.
     engineered_map = {
-        # -----------------------------
-        # Bidvest
-        # -----------------------------
-        "bidvest": read_bidvest_unify_engineered,
-        "bidvest_unify": read_bidvest_unify_engineered,
-        "bidvest_silk": read_bidvest_silk_engineered,
 
 
-        # -----------------------------
-        # Allan Gray
-        # -----------------------------
-        "allangray_unify": read_allangray_unify_engineered,
-        "allan_gray_unify": read_allangray_unify_engineered,
-        "allangray_silk": read_allangray_silk_engineered,
-        "allan_gray_silk": read_allangray_silk_engineered,
+        # -------------------------------------------------
+        # A
+        # -------------------------------------------------
+        "agbus": "read_agbus_engineered",
+        "agpers": "read_agpers_engineered",
+        "allangray_unify": "read_allangray_unify_engineered",
+        "allangray_silk": "read_allangray_silk_engineered",
+        "ambledown": "read_ambledown_engineered",
+        "ambledown_silk": "read_ambledown_silk_engineered",
 
 
-        # -----------------------------
-        # AGBus
-        # -----------------------------
-        "agbus": read_agbus_engineered,
-        "a&g_business": read_agbus_engineered,
-        "auto_general_business": read_agbus_engineered,
-        "auto_and_general_business": read_agbus_engineered,
+        # -------------------------------------------------
+        # B
+        # -------------------------------------------------
+        "bidvest": "read_bidvest_unify_engineered",
+        "bidvest_unify": "read_bidvest_unify_engineered",
+        "bidvest_silk": "read_bidvest_silk_engineered",
+        "bonitas": "read_bonitas_engineered",
+        "brolink": "read_brolink_engineered",
 
 
-        # -----------------------------
-        # AGPers  ✅ ADD THIS BLOCK
-        # -----------------------------
-        "agpers": read_agpers_engineered,
-        "a&g_personal": read_agpers_engineered,
-        "auto_general_personal": read_agpers_engineered,
-        "auto_and_general_personal": read_agpers_engineered,
+        # -------------------------------------------------
+        # C
+        # -------------------------------------------------
+        "capital_legacy": "read_capital_legacy_engineered",
+        "capital_legacy_silk": "read_capital_legacy_silk_engineered",
+        "cura": "read_cura_engineered",
 
 
-        # -----------------------------
-        # Ambledown ✅ ADD THIS BLOCK
-        # -----------------------------
-        "ambledown": read_ambledown_engineered,
-        "ambledown_silk": read_ambledown_engineered,
-        
-        # -----------------------------
-        # Brolink ✅ ADD THIS BLOCK
-        # -----------------------------
-        "brolink": read_brolink_engineered,
-        "brolink_unify": read_brolink_engineered,
-        }        
-        
-    return engineered_map.get(key)
+        # -------------------------------------------------
+        # D
+        # -------------------------------------------------
+        "dischealth": "read_dischealth_unify_engineered",
+        "dischealth_silk": "read_dischealth_silk_engineered",
+        "disclife": "read_disclife_unify_engineered",
+        "disclife_unify": "read_disclife_unify_engineered",
+        "disclife_silk": "read_disclife_silk_engineered",
+        "discinsure": "read_discinsure_unify_engineered",
+        "discinsure_silk": "read_discinsure_silk_engineered",
+        "discgap": "read_discgap_unify_engineered",
+        "discgap_silk": "read_discgap_silk_engineered",
+
+
+        # -------------------------------------------------
+        # G / H
+        # -------------------------------------------------
+        "guardrisk": "read_guardrisk_engineered",
+        "hic": "read_hic_engineered",
+        "hollard_life": "read_hollard_life_engineered",
+        "hollard_st": "read_hollard_st_engineered",
+
+
+        # -------------------------------------------------
+        # K / L
+        # -------------------------------------------------
+        "kaelo": "read_kaelo_engineered",
+        "liberty": "read_liberty_engineered",
+
+
+        # -------------------------------------------------
+        # M
+        # -------------------------------------------------
+        "momentum_mandy": "read_momentum_mandy_engineered",
+        "momentum_mfp": "read_momentum_mfp_engineered",
+        "mua": "read_mua_engineered",
+
+
+        # -------------------------------------------------
+        # N
+        # -------------------------------------------------
+        "nedgroup": "read_nedgroup_engineered",
+
+
+        # -------------------------------------------------
+        # O
+        # -------------------------------------------------
+        "old_mutual_short_term": "read_old_mutual_short_term_engineered",
+        "old_mutual_life_invest": "read_old_mutual_life_invest_engineered",
+
+
+        # -------------------------------------------------
+        # S
+        # -------------------------------------------------
+        "sanlam": "read_sanlam_engineered",
+        "santam": "read_santam_engineered",
+        "sau": "read_sau_engineered",
+        "sirago": "read_sirago_engineered",
+        "sirago_silk": "read_sirago_silk_engineered",
+        "stanlib": "read_stanlib_engineered",
+        "stratum": "read_stratum_engineered",
+        "stratum_silk": "read_stratum_silk_engineered",
+
+
+        # -------------------------------------------------
+        # T / Z
+        # -------------------------------------------------
+        "turnberry": "read_turnberry_engineered",
+        "zestlife": "read_zestlife_engineered",
+    }
+
+
+    fn_name = engineered_map.get(key)
+    if not fn_name:
+        return None
+
+
+    # Return the function if it exists in module globals, else None
+    return globals().get(fn_name)
+
+
